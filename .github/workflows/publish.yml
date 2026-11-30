@@ -17,6 +17,10 @@ name: 📦 publish (reusable)
 #       secrets: inherit
 #
 # The PyPI and GHCR jobs have switches (`pypi: false`, `ghcr: false`).
+# Every registry job is safe to re-run: RubyGems and npm skip a version the
+# registry already serves (with a ::notice), PyPI uses skip-existing, and GHCR
+# overwrites the same tags. A re-run of a half-failed release therefore
+# finishes the rest, including the gem job's release-asset upload.
 # A registry job is a no-op (skipped) when that ecosystem isn't detected, and
 # fails loudly only when the ecosystem IS present but its credential is missing.
 
@@ -159,10 +163,27 @@ jobs:
         run: |
           if [[ -x scripts/build ]]; then ./scripts/build; else gem build ./*.gemspec; fi
           ls -la ./*.gem
+      # Safe to re-run: a version rubygems.org already serves (its v2 versions
+      # endpoint answers 200) is skipped with a notice, so a re-run still
+      # reaches the release-asset upload below. Any other answer (404, a
+      # network error) falls through to gem push, which fails loudly if the
+      # push itself is refused.
       - name: Publish to RubyGems
         env:
           GEM_HOST_API_KEY: ${{ secrets.RUBYGEMS_API_KEY }}
-        run: gem push ./*.gem
+        run: |
+          for gem_file in ./*.gem; do
+            mapfile -t spec < <(ruby -rrubygems/package -e 's = Gem::Package.new(ARGV[0]).spec; puts s.name, s.version, s.platform' "$gem_file")
+            name=${spec[0]} version=${spec[1]} platform=${spec[2]}
+            url="https://rubygems.org/api/v2/rubygems/${name}/versions/${version}.json"
+            [[ $platform == ruby ]] || url+="?platform=${platform}"
+            status=$(curl -sS -o /dev/null -w '%{http_code}' "$url" || true)
+            if [[ $status == 200 ]]; then
+              echo "::notice title=Already on RubyGems::${name} ${version} (${platform}) is already published; skipping gem push."
+              continue
+            fi
+            gem push "$gem_file"
+          done
       - name: Attach assets to release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -206,11 +227,20 @@ jobs:
       # Provenance needs a public source repository: npm rejects it from a
       # private one. In a reusable workflow github.event.repository is the
       # caller's repository, so this reads the right one.
+      # Safe to re-run: a version the registry already serves is skipped with a
+      # notice. npm view exits 1 (E404) for a version that does not exist yet;
+      # inside the if that falls through to the publish instead of aborting.
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           REPO_PRIVATE: ${{ github.event.repository.private }}
         run: |
+          name=$(node -p 'require("./package.json").name')
+          version=$(node -p 'require("./package.json").version')
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "::notice title=Already on npm::${name}@${version} is already published; skipping npm publish."
+            exit 0
+          fi
           args=(--access public)
           if [[ $REPO_PRIVATE == false ]]; then
             args+=(--provenance)

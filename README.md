@@ -104,6 +104,8 @@ release-please-config.json       # release-type: ruby | node | python | simple
 
 Each registry job runs when `detect-stack` finds its ecosystem. RubyGems and npm then check for their secret and **fail the publish job** if it is missing; PyPI and GHCR have no secret to check and always try to publish (an opt-out is tracked in [#11](https://github.com/bamr87/.github/issues/11) and [#13](https://github.com/bamr87/.github/issues/13)). The version bump, changelog and GitHub Release come from the release job, which runs first, so they are not undone by a failed publish.
 
+**Every registry job is safe to re-run.** If a release run fails partway, re-run the failed jobs or all of them. RubyGems asks rubygems.org whether the built gem's name and version already exist, and npm runs `npm view <name>@<version>`. A version that is already published is skipped with a `::notice`, and the job stays green. The gem job still attaches the `.gem` (and `install.sh`) to the release. PyPI uses `skip-existing`, and GHCR pushes the same tags again.
+
 | Registry | Credential | Notes |
 |---|---|---|
 | RubyGems | `RUBYGEMS_API_KEY` (repo secret) | |
